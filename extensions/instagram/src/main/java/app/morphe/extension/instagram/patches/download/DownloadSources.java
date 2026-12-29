@@ -90,7 +90,9 @@ final class DownloadSources {
 
     static void addVideoSources(DownloadRequest request, MediaData post, MediaData media, MediaInterface selected) {
         boolean allowDash = Pref.preferDashFormat();
-        boolean preferQuality = allowDash && post.getKnownPostType() != null;
+        boolean preferCompatible = Pref.compatibleVideoFormat();
+        boolean convertToH264 = preferCompatible && Pref.convertVideoToH264();
+        boolean preferQuality = allowDash && !preferCompatible && post.getKnownPostType() != null;
         try {
             List<VideoVariant> videos = new ArrayList<>();
             if (selected instanceof VideoResolution) {
@@ -108,6 +110,25 @@ final class DownloadSources {
                 videos.addAll(media.getDashVideos());
             }
             List<VideoResolution> resolutions = VideoResolution.group(videos);
+            if (preferCompatible) {
+                // Keep HD VP9/AV1 candidate for optional on-device conversion before sorting H.264 first.
+                if (convertToH264 && !resolutions.isEmpty()) {
+                    VideoVariant top = resolutions.get(0).getCandidates().get(0);
+                    if (top instanceof DashVideoData) {
+                        DashVideoData dash = (DashVideoData) top;
+                        if (!hasCompatibleH264(resolutions.get(0)) && VideoConvert.canConvert(dash)) {
+                            CompatibleVideoDownload.tag(request, dash);
+                        }
+                    }
+                }
+                // Always prefer resolutions with SDR H.264 in qualitySources (direct save or conversion fallback).
+                resolutions.sort((a, b) -> {
+                    boolean aCompat = hasCompatibleH264(a);
+                    boolean bCompat = hasCompatibleH264(b);
+                    if (aCompat != bCompat) return aCompat ? -1 : 1;
+                    return Integer.compare(b.shortSide(), a.shortSide());
+                });
+            }
             request.prepareQualitySources = () -> {
                 int rank = 0;
                 for (VideoResolution resolution : resolutions) {
@@ -122,7 +143,7 @@ final class DownloadSources {
                             }
                         }
                     }
-                    for (List<VideoVariant> tier : resolution.qualityTiers(preferQuality)) {
+                    for (List<VideoVariant> tier : resolution.qualityTiers(preferQuality, preferCompatible)) {
                         for (VideoVariant candidate : tier) {
                             try {
                                 DownloadRequest.Source source = new DownloadRequest.Source(candidate.getUrl(),
@@ -144,5 +165,12 @@ final class DownloadSources {
         } catch (Exception | LinkageError e) {
             PikoUtils.logger(e);
         }
+    }
+
+    private static boolean hasCompatibleH264(VideoResolution resolution) {
+        for (VideoVariant candidate : resolution.getCandidates()) {
+            if (VideoResolution.compatibilityRank(candidate) <= 1) return true;
+        }
+        return false;
     }
 }
