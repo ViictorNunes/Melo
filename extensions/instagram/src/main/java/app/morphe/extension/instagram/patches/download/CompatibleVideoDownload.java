@@ -10,10 +10,12 @@ package app.morphe.extension.instagram.patches.download;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -45,6 +47,7 @@ final class CompatibleVideoDownload {
     private static final String CACHE_DIR = "meloneko-convert";
     private static final long MAX_BYTES = 200L * 1024L * 1024L;
     private static final long KEEP_FREE_BYTES = 128L * 1024L * 1024L;
+    private static final long STALE_CACHE_MS = 60L * 60L * 1000L;
     private static final int MUX_BUFFER_BYTES = 2 * 1024 * 1024;
     private static final int TIMEOUT_MS = 30_000;
 
@@ -67,6 +70,8 @@ final class CompatibleVideoDownload {
     static boolean tryHandle(Context context, DownloadRequest request) {
         DashVideoData track = TAGGED.remove(request);
         if (track == null || !VideoConvert.canConvert(track)) return false;
+        // WhatsApp/CapCut reject Opus-in-MP4 and MediaMuxer may refuse it on older Android.
+        if ("audio/opus".equals(track.getAudioCodec())) return false;
         Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
         Utils.showToastShort("Converting HD video to H.264…");
         EXECUTOR.execute(() -> run(appCtx, request, track));
@@ -79,6 +84,7 @@ final class CompatibleVideoDownload {
             fallback(appCtx, request);
             return;
         }
+        removeStale(dir);
         long id = System.nanoTime();
         File rawVideo = new File(dir, "in_" + id + ".mp4");
         File rawAudio = track.getAudioUrl() != null ? new File(dir, "aud_" + id + ".mp4") : null;
@@ -93,12 +99,15 @@ final class CompatibleVideoDownload {
             if (rawAudio != null) {
                 fetchToFile(request, track.getAudioUrl(), rawAudio, ua);
             }
+            if (dir.getUsableSpace() < KEEP_FREE_BYTES) {
+                throw new IOException("Insufficient free cache space for conversion");
+            }
             if (!VideoConvert.convert(rawVideo, convertedVideo, track.getBitrate(), track.isHdr())) {
                 throw new IOException("VideoConvert returned false");
             }
             muxFiles(convertedVideo, rawAudio, muxed);
-            saveToDownloads(appCtx, request, muxed);
-            Utils.showToastShort("Saved compatible HD video");
+            boolean saved = saveToDownloads(appCtx, request, muxed);
+            Utils.showToastShort(saved ? "Saved compatible HD video" : "Already downloaded — skipped");
         } catch (Throwable t) {
             Logger.printException(() -> "Compatible HD convert failed; falling back to H.264 download", t);
             fallback(appCtx, request);
@@ -107,6 +116,19 @@ final class CompatibleVideoDownload {
             if (rawAudio != null) deleteQuietly(rawAudio);
             deleteQuietly(convertedVideo);
             deleteQuietly(muxed);
+        }
+    }
+
+    private static void removeStale(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        long cutoff = System.currentTimeMillis() - STALE_CACHE_MS;
+        for (File file : files) {
+            try {
+                if (file.isFile() && file.lastModified() < cutoff) //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -237,7 +259,7 @@ final class CompatibleVideoDownload {
         }
     }
 
-    private static void saveToDownloads(Context ctx, DownloadRequest request, File muxed) throws IOException {
+    private static boolean saveToDownloads(Context ctx, DownloadRequest request, File muxed) throws IOException {
         String name = request.fileName != null && !request.fileName.isEmpty()
                 ? request.fileName : "instagram_" + System.currentTimeMillis() + ".mp4";
         if (!name.toLowerCase(java.util.Locale.US).endsWith(".mp4")) name += ".mp4";
@@ -246,6 +268,17 @@ final class CompatibleVideoDownload {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentResolver cr = ctx.getContentResolver();
+            String relativeWithSlash = relative.endsWith("/") ? relative : relative + "/";
+            Uri existing = findMediaStoreEntry(cr, name, relativeWithSlash);
+            if (existing != null) {
+                if (request.conflictPolicy == DownloadRequest.ConflictPolicy.SKIP) return false;
+                if (request.conflictPolicy == DownloadRequest.ConflictPolicy.OVERWRITE) {
+                    try {
+                        cr.delete(existing, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
             ContentValues values = new ContentValues();
             values.put(MediaStore.Downloads.DISPLAY_NAME, name);
             values.put(MediaStore.Downloads.MIME_TYPE, "video/mp4");
@@ -266,7 +299,7 @@ final class CompatibleVideoDownload {
             ContentValues done = new ContentValues();
             done.put(MediaStore.Downloads.IS_PENDING, 0);
             cr.update(uri, done, null, null);
-            return;
+            return true;
         }
         File targetDir = new File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -276,9 +309,49 @@ final class CompatibleVideoDownload {
             throw new IOException("Failed to create download folder");
         }
         File target = new File(targetDir, name);
+        if (target.exists()) {
+            if (request.conflictPolicy == DownloadRequest.ConflictPolicy.SKIP) return false;
+            if (request.conflictPolicy == DownloadRequest.ConflictPolicy.OVERWRITE) {
+                deleteQuietly(target);
+            } else {
+                target = uniqueLegacyFile(targetDir, name);
+            }
+        }
         try (FileInputStream in = new FileInputStream(muxed); FileOutputStream out = new FileOutputStream(target)) {
             copyBounded(in, out, MAX_BYTES);
         }
+        try {
+            MediaScannerConnection.scanFile(ctx, new String[]{target.getAbsolutePath()},
+                    new String[]{"video/mp4"}, null);
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static Uri findMediaStoreEntry(ContentResolver cr, String displayName, String relativePath) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        String[] projection = {MediaStore.Downloads._ID};
+        String selection = MediaStore.Downloads.DISPLAY_NAME + " = ? AND " + MediaStore.Downloads.RELATIVE_PATH + " = ?";
+        try (Cursor c = cr.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, projection,
+                selection, new String[]{displayName, relativePath}, null)) {
+            if (c != null && c.moveToFirst()) {
+                long id = c.getLong(0);
+                return Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, Long.toString(id));
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static File uniqueLegacyFile(File dir, String fileName) {
+        int dot = fileName.lastIndexOf('.');
+        String base = dot > 0 ? fileName.substring(0, dot) : fileName;
+        String ext = dot > 0 ? fileName.substring(dot) : "";
+        for (int i = 1; i < 1000; i++) {
+            File candidate = new File(dir, base + " (" + i + ")" + ext);
+            if (!candidate.exists()) return candidate;
+        }
+        return new File(dir, base + "_" + System.currentTimeMillis() + ext);
     }
 
     private static void deleteQuietly(File file) {

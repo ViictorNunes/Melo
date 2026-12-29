@@ -71,7 +71,7 @@ public final class DashVideoData implements VideoVariant {
         final int height;
         final double frameRate;
         final int bandwidth;
-        final boolean hdr;
+        boolean hdr;
         final Map<Integer, Double> quality;
         String url;
 
@@ -221,9 +221,7 @@ public final class DashVideoData implements VideoVariant {
                         String propValue = parser.getAttributeValue(null, "value");
                         if (isHdrCicpProperty(scheme, propValue)) {
                             if (pending != null) {
-                                pending = new Track(pending.video, pending.codecs, pending.adaptationSet,
-                                        pending.width, pending.height, pending.frameRate,
-                                        pending.bandwidth, true, pending.quality);
+                                pending.hdr = true;
                             } else {
                                 setHdr = true;
                             }

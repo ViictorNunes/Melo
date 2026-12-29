@@ -111,15 +111,10 @@ final class DownloadSources {
             }
             List<VideoResolution> resolutions = VideoResolution.group(videos);
             if (preferCompatible) {
-                // Keep HD VP9/AV1 candidate for optional on-device conversion before sorting H.264 first.
-                if (convertToH264 && !resolutions.isEmpty()) {
-                    VideoVariant top = resolutions.get(0).getCandidates().get(0);
-                    if (top instanceof DashVideoData) {
-                        DashVideoData dash = (DashVideoData) top;
-                        if (!hasCompatibleH264(resolutions.get(0)) && VideoConvert.canConvert(dash)) {
-                            CompatibleVideoDownload.tag(request, dash);
-                        }
-                    }
+                // Keep best convertible SDR VP9/AV1 candidate before sorting H.264 first.
+                if (convertToH264 && !resolutions.isEmpty() && !hasCompatibleH264(resolutions.get(0))) {
+                    DashVideoData convertible = pickConvertibleCandidate(resolutions.get(0));
+                    if (convertible != null) CompatibleVideoDownload.tag(request, convertible);
                 }
                 // Always prefer resolutions with SDR H.264 in qualitySources (direct save or conversion fallback).
                 resolutions.sort((a, b) -> {
@@ -172,5 +167,24 @@ final class DownloadSources {
             if (VideoResolution.compatibilityRank(candidate) <= 1) return true;
         }
         return false;
+    }
+
+    /** Prefers SDR over HDR, VP9 over AV1, and skips Opus audio so WhatsApp/CapCut accept the output. */
+    private static DashVideoData pickConvertibleCandidate(VideoResolution resolution) {
+        DashVideoData best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (VideoVariant candidate : resolution.getCandidates()) {
+            if (!(candidate instanceof DashVideoData)) continue;
+            DashVideoData dash = (DashVideoData) candidate;
+            if ("audio/opus".equals(dash.getAudioCodec())) continue;
+            if (!VideoConvert.canConvert(dash)) continue;
+            int score = (dash.isHdr() ? 10 : 0) + ("VP9".equals(dash.getVideoCodec()) ? 0 : 1);
+            if (best == null || score < bestScore
+                    || (score == bestScore && dash.getBitrate() > best.getBitrate())) {
+                best = dash;
+                bestScore = score;
+            }
+        }
+        return best;
     }
 }

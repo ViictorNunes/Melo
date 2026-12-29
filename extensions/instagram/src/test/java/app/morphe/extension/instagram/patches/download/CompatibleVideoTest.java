@@ -39,6 +39,19 @@ public class CompatibleVideoTest {
     }
 
     @Test
+    public void dashParsePreservesUrlWhenHdrPropertyFollowsBaseUrl() throws Exception {
+        String manifest = "<MPD><Period><AdaptationSet mimeType=\"video/mp4\" codecs=\"av01.0.08M.08\">"
+                + "<Representation width=\"1080\" height=\"1920\" bandwidth=\"3000000\">"
+                + "<BaseURL>https://example.com/hdr_video.mp4</BaseURL>"
+                + "<SupplementalProperty schemeIdUri=\"urn:mpeg:mpegB:cicp:TransferCharacteristics\" value=\"16\"/>"
+                + "</Representation></AdaptationSet></Period></MPD>";
+        List<DashVideoData> parsed = DashVideoData.parse(manifest);
+        assertEquals(1, parsed.size());
+        assertEquals("https://example.com/hdr_video.mp4", parsed.get(0).getUrl());
+        assertTrue(parsed.get(0).isHdr());
+    }
+
+    @Test
     public void compatibleRankingPrefersSdrH264AacOverAv1Vp9AndHdr() throws Exception {
         VideoVariant av1 = stub("AV1", "audio/mp4a-latm", false, 3_000_000);
         VideoVariant vp9 = stub("VP9", "audio/mp4a-latm", false, 4_000_000);
