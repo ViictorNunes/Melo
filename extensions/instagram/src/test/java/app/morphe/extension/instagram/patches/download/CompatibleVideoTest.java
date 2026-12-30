@@ -90,6 +90,32 @@ public class CompatibleVideoTest {
     }
 
     @Test
+    public void convertsSourceAppliesOnlyToTaggedSource() {
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest req =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest("https://example.com/av1.mp4", null, "v.mp4");
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source av1 =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source("https://example.com/av1.mp4", null);
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source h264 =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source("https://example.com/h264.mp4", null);
+        assertFalse(req.convertsSource(av1));
+        req.videoConverter = new app.morphe.extension.crimera.legacydownloader.DownloadRequest.VideoConverter() {
+            @Override
+            public boolean appliesTo(app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source source) {
+                return av1.equals(source);
+            }
+
+            @Override
+            public java.io.File convert(app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source source,
+                                        java.io.File video,
+                                        java.util.List<java.io.File> cacheFiles) {
+                return video;
+            }
+        };
+        assertTrue(req.convertsSource(av1));
+        assertFalse(req.convertsSource(h264));
+    }
+
+    @Test
     public void videoConvertHelpersMatchExpectedLimits() {
         assertTrue(VideoConvert.needsConversion("vp09.00.31.08"));
         assertTrue(VideoConvert.needsConversion("av01.0.08M.08"));

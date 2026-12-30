@@ -99,10 +99,18 @@ public class DownloadRequest {
     public interface VideoConverter {
         /** Converts a downloaded video track, adding temp outputs to {@code cacheFiles}, or returns {@code video}. */
         File convert(Source source, File video, List<File> cacheFiles) throws IOException;
+
+        default boolean appliesTo(Source source) {
+            return true;
+        }
     }
 
     /** Optional per-source post-download video track converter (e.g. VP9/AV1 to H.264). */
     public VideoConverter videoConverter;
+
+    public boolean convertsSource(Source source) {
+        return videoConverter != null && videoConverter.appliesTo(source);
+    }
 
     /** Checks each source URL for a complete local copy before downloading it. */
     public LocalSource localSource;

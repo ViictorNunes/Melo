@@ -134,15 +134,24 @@ final class DownloadSources {
                 });
             }
             if (!convertibleSources.isEmpty()) {
-                request.videoConverter = (source, videoFile, cacheFiles) -> {
-                    DashVideoData dash = convertibleSources.get(source);
-                    if (dash == null) return videoFile;
-                    File out = File.createTempFile("meloneko-h264-", ".mp4", videoFile.getParentFile());
-                    cacheFiles.add(out);
-                    if (!VideoConvert.convert(videoFile, out, dash.getBitrate(), dash.isHdr())) {
-                        throw new IOException("Could not convert " + dash.getVideoCodec() + " to H.264");
+                request.videoConverter = new DownloadRequest.VideoConverter() {
+                    @Override
+                    public boolean appliesTo(DownloadRequest.Source source) {
+                        return convertibleSources.containsKey(source);
                     }
-                    return out;
+
+                    @Override
+                    public File convert(DownloadRequest.Source source, File videoFile, List<File> cacheFiles)
+                            throws IOException {
+                        DashVideoData dash = convertibleSources.get(source);
+                        if (dash == null) return videoFile;
+                        File out = File.createTempFile("meloneko-h264-", ".mp4", videoFile.getParentFile());
+                        cacheFiles.add(out);
+                        if (!VideoConvert.convert(videoFile, out, dash.getBitrate(), dash.isHdr())) {
+                            throw new IOException("Could not convert " + dash.getVideoCodec() + " to H.264");
+                        }
+                        return out;
+                    }
                 };
             }
             request.prepareQualitySources = () -> {
