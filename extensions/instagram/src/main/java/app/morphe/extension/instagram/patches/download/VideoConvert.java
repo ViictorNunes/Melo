@@ -121,6 +121,8 @@ final class VideoConvert {
             return out.exists() && out.length() > 0;
         } catch (Throwable t) {
             Logger.printException(() -> "H.264 conversion failed", t);
+            if (out.exists()) //noinspection ResultOfMethodCallIgnored
+                out.delete();
             return false;
         }
     }

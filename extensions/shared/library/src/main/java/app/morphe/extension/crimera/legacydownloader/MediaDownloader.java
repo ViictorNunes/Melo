@@ -411,7 +411,7 @@ public final class MediaDownloader {
                                 Notification.Builder builder, int notificationId, boolean retry,
                                 Map<String, File> staged, List<DownloadRequest.Source> remaining) throws Exception {
         boolean cacheOnly = source.cacheOnly;
-        if (source.audioUrl == null && request.metadata == null) {
+        if (source.audioUrl == null && request.metadata == null && request.videoConverter == null) {
             // Plain downloads also support providers offering write-only streams, not seekable files.
             DownloadOutput destination = truncate -> truncate
                     ? context.getContentResolver().openOutputStream(outputUri, "wt")
@@ -432,6 +432,9 @@ public final class MediaDownloader {
         try {
             media = downloadToCache(request, source.url, retry ? null : request.cachedMedia, cacheOnly,
                     cacheFiles, staged, remaining, builder, notificationId);
+            if (request.videoConverter != null) {
+                media = request.videoConverter.convert(source, media, cacheFiles);
+            }
             List<File> inputs = new ArrayList<>();
             inputs.add(media);
             if (source.audioUrl != null) {
@@ -441,8 +444,8 @@ public final class MediaDownloader {
             }
             Mp4Remuxer.write(inputs, openOutput(outputUri), request.metadata);
         } catch (Exception | LinkageError e) {
-            if (failedStorage(e) || source.audioUrl != null || media == null
-                    || !Mp4Remuxer.isReadableVideo(media)) throw e;
+            if (failedStorage(e) || source.audioUrl != null || request.videoConverter != null
+                    || media == null || !Mp4Remuxer.isReadableVideo(media)) throw e;
             // Keep a readable original without metadata when rewriting it failed.
             PikoUtils.logger(e);
             copyRawFile(media, outputUri);

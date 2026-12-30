@@ -6,10 +6,14 @@
 
 package app.morphe.extension.instagram.patches.download;
 
+import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import app.morphe.extension.crimera.PikoUtils;
@@ -93,6 +97,7 @@ final class DownloadSources {
         boolean preferCompatible = Pref.compatibleVideoFormat();
         boolean convertToH264 = preferCompatible && Pref.convertVideoToH264();
         boolean preferQuality = allowDash && !preferCompatible && post.getKnownPostType() != null;
+        boolean ranked = preferQuality || preferCompatible;
         try {
             List<VideoVariant> videos = new ArrayList<>();
             if (selected instanceof VideoResolution) {
@@ -110,13 +115,17 @@ final class DownloadSources {
                 videos.addAll(media.getDashVideos());
             }
             List<VideoResolution> resolutions = VideoResolution.group(videos);
+            Map<DownloadRequest.Source, DashVideoData> convertibleSources = new HashMap<>();
             if (preferCompatible) {
-                // Keep best convertible SDR VP9/AV1 candidate before sorting H.264 first.
                 if (convertToH264 && !resolutions.isEmpty() && !hasCompatibleH264(resolutions.get(0))) {
                     DashVideoData convertible = pickConvertibleCandidate(resolutions.get(0));
-                    if (convertible != null) CompatibleVideoDownload.tag(request, convertible);
+                    if (convertible != null) {
+                        DownloadRequest.Source key = new DownloadRequest.Source(
+                                convertible.getUrl(), convertible.getAudioUrl());
+                        convertibleSources.put(key, convertible);
+                    }
                 }
-                // Always prefer resolutions with SDR H.264 in qualitySources (direct save or conversion fallback).
+                // Always prefer resolutions with SDR H.264; when converting HD VP9/AV1, that convertible track goes first.
                 resolutions.sort((a, b) -> {
                     boolean aCompat = hasCompatibleH264(a);
                     boolean bCompat = hasCompatibleH264(b);
@@ -124,8 +133,24 @@ final class DownloadSources {
                     return Integer.compare(b.shortSide(), a.shortSide());
                 });
             }
+            if (!convertibleSources.isEmpty()) {
+                request.videoConverter = (source, videoFile, cacheFiles) -> {
+                    DashVideoData dash = convertibleSources.get(source);
+                    if (dash == null) return videoFile;
+                    File out = File.createTempFile("meloneko-h264-", ".mp4", videoFile.getParentFile());
+                    cacheFiles.add(out);
+                    if (!VideoConvert.convert(videoFile, out, dash.getBitrate(), dash.isHdr())) {
+                        throw new IOException("Could not convert " + dash.getVideoCodec() + " to H.264");
+                    }
+                    return out;
+                };
+            }
             request.prepareQualitySources = () -> {
                 int rank = 0;
+                // Put the convertible HD VP9/AV1 rendition at rank 0 ahead of lower-resolution H.264 fallbacks.
+                for (Map.Entry<DownloadRequest.Source, DashVideoData> entry : convertibleSources.entrySet()) {
+                    request.addQualitySource(entry.getKey(), rank++);
+                }
                 for (VideoResolution resolution : resolutions) {
                     List<VideoVariant> candidates = resolution.getCandidates();
                     if (candidates.size() > 1) {
@@ -143,7 +168,7 @@ final class DownloadSources {
                             try {
                                 DownloadRequest.Source source = new DownloadRequest.Source(candidate.getUrl(),
                                         candidate.getAudioUrl(), !allowDash && candidate instanceof DashVideoData);
-                                if (preferQuality) request.addQualitySource(source, rank);
+                                if (ranked) request.addQualitySource(source, rank);
                                 else request.qualitySources.add(source);
                             } catch (Exception | LinkageError ignored) {
                                 // An unreadable rendition must not hide the other candidates.

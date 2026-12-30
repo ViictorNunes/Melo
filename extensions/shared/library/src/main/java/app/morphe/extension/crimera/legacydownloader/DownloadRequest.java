@@ -94,6 +94,15 @@ public class DownloadRequest {
         InputStream open(String url) throws IOException;
     }
 
+    @FunctionalInterface
+    public interface VideoConverter {
+        /** Converts a downloaded video track, adding temp outputs to {@code cacheFiles}, or returns {@code video}. */
+        File convert(Source source, File video, List<File> cacheFiles) throws IOException;
+    }
+
+    /** Optional per-source post-download video track converter (e.g. VP9/AV1 to H.264). */
+    public VideoConverter videoConverter;
+
     /** Checks each source URL for a complete local copy before downloading it. */
     public LocalSource localSource;
     /** Same-content candidates in preferred quality order. Only eligible formats may use the network. */

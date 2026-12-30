@@ -72,6 +72,24 @@ public class CompatibleVideoTest {
     }
 
     @Test
+    public void rankedCompatibleOrderBeatsCachedAv1() {
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest req =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest("https://example.com/av1.mp4", null, "v.mp4");
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source h264 =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source("https://example.com/h264.mp4", null);
+        app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source av1 =
+                new app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source("https://example.com/av1.mp4", null);
+        // Only AV1 is cached locally; H.264 must still come first because of explicit rank.
+        req.localSource = url -> url.contains("av1") ? new java.io.ByteArrayInputStream(new byte[]{1}) : null;
+        req.addQualitySource(h264, 0);
+        req.addQualitySource(av1, 1);
+
+        List<app.morphe.extension.crimera.legacydownloader.DownloadRequest.Source> ordered = req.sourcesByNetworkCost();
+        assertEquals(h264, ordered.get(0));
+        assertEquals(av1, ordered.get(1));
+    }
+
+    @Test
     public void videoConvertHelpersMatchExpectedLimits() {
         assertTrue(VideoConvert.needsConversion("vp09.00.31.08"));
         assertTrue(VideoConvert.needsConversion("av01.0.08M.08"));
