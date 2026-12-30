@@ -9,6 +9,7 @@ package app.morphe.extension.crimera.legacydownloader;
 
 import android.content.Context;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
